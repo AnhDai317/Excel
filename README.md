@@ -28,6 +28,16 @@ python web_app.py
 
 Sau đó mở `http://127.0.0.1:8501` để upload Excel, xem trước và tải PDF.
 
+## Deploy lên Vercel
+
+Repository đã khai báo Flask entrypoint trong `pyproject.toml`. Khi import vào Vercel:
+
+- Application Preset: `Flask`
+- Root Directory: `./`
+- Build Command, Output Directory và Install Command: để mặc định
+
+Web app tạo PDF trong thư mục tạm của Vercel Function và trả file ngay trong cùng request, không cần database hay persistent storage.
+
 Ví dụ với file mẫu đi kèm:
 
 ```powershell

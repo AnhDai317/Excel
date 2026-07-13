@@ -3,14 +3,12 @@
 
 from __future__ import annotations
 
+import io
 import os
-import re
 import tempfile
-import time
-import uuid
 from pathlib import Path
 
-from flask import Flask, abort, redirect, render_template_string, request, send_file, url_for
+from flask import Flask, abort, render_template_string, request, send_file, url_for
 from werkzeug.utils import secure_filename
 
 from generate_labels import (
@@ -23,13 +21,11 @@ from generate_labels import (
 
 
 BASE_DIR = Path(__file__).resolve().parent
-OUTPUT_DIR = BASE_DIR / "output" / "web"
 SAMPLE_FILE = BASE_DIR / "outputs" / "packing_label_tool" / "sample_input.xlsx"
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
-JOBS: dict[str, dict[str, object]] = {}
+register_readable_fonts()
 
 PAGE = """
 <!doctype html>
@@ -56,9 +52,7 @@ PAGE = """
     .actions { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
     .note { margin-top:18px; color:#5a6678; font-size:14px; }
     .error { margin:0 0 18px; padding:12px 14px; background:#fff0f0; color:#a11313; border:1px solid #ffcaca; border-radius:9px; white-space:pre-wrap; }
-    .success { margin:0 0 18px; padding:12px 14px; background:#eefbf2; color:#146c36; border:1px solid #bce8c9; border-radius:9px; }
-    iframe { width:100%; height:720px; border:1px solid var(--line); border-radius:10px; margin-top:20px; background:#ddd; }
-    @media (max-width:700px) { .grid { grid-template-columns:1fr; } iframe { height:600px; } }
+    @media (max-width:700px) { .grid { grid-template-columns:1fr; } }
   </style>
 </head>
 <body>
@@ -69,15 +63,7 @@ PAGE = """
     </header>
     <section class="panel">
       {% if error %}<div class="error">{{ error }}</div>{% endif %}
-      {% if job_id %}
-        <div class="success">Đã tạo thành công {{ page_count }} trang tem.</div>
-        <div class="actions">
-          <a class="button" href="{{ url_for('download_pdf', job_id=job_id) }}">Tải PDF</a>
-          <a class="button secondary" href="{{ url_for('home') }}">Tạo file khác</a>
-        </div>
-        <iframe src="{{ url_for('preview_pdf', job_id=job_id) }}" title="PDF preview"></iframe>
-      {% else %}
-        <form method="post" enctype="multipart/form-data">
+        <form action="{{ url_for('generate') }}" method="post" enctype="multipart/form-data" target="_blank">
           <div class="grid">
             <div>
               <label for="excel_file">File Excel (.xlsx)</label>
@@ -90,12 +76,11 @@ PAGE = """
           </div>
           <label class="check"><input name="show_footer" type="checkbox"> Hiện dòng “Size: 4x6 in”</label>
           <div class="actions">
-            <button type="submit">Tạo và xem PDF</button>
+            <button type="submit">Tạo / mở PDF</button>
             {% if sample_exists %}<a class="button secondary" href="{{ url_for('sample_excel') }}">Tải Excel mẫu</a>{% endif %}
           </div>
         </form>
-        <p class="note">Các cột chuẩn: From_Company, From_Address, PO_No, PKG_ID, SKU_No, SKU_Barcode, Quantity.</p>
-      {% endif %}
+        <p class="note">PDF sẽ mở trong tab mới; dùng nút Download của trình xem PDF để tải file. Các cột chuẩn: From_Company, From_Address, PO_No, PKG_ID, SKU_No, SKU_Barcode, Quantity.</p>
     </section>
   </main>
 </body>
@@ -103,98 +88,75 @@ PAGE = """
 """
 
 
-def cleanup_old_files(max_age_seconds: int = 24 * 60 * 60) -> None:
-    cutoff = time.time() - max_age_seconds
-    for path in OUTPUT_DIR.glob("packing_labels_*.pdf"):
-        try:
-            if path.stat().st_mtime < cutoff:
-                path.unlink()
-        except OSError:
-            pass
-
-
-def valid_job(job_id: str) -> Path:
-    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
-        abort(404)
-    path = OUTPUT_DIR / f"packing_labels_{job_id}.pdf"
-    if not path.is_file():
-        abort(404)
-    return path
-
-
-@app.route("/", methods=["GET", "POST"])
+@app.get("/")
 def home():
-    cleanup_old_files()
-    error = None
-    if request.method == "POST":
-        uploaded = request.files.get("excel_file")
-        filename = secure_filename(uploaded.filename if uploaded else "")
-        if not uploaded or not filename.lower().endswith(".xlsx"):
-            error = "Vui lòng chọn đúng file Excel .xlsx."
-        else:
-            try:
-                blocks = int(request.form.get("blocks", LABELS_PER_SHEET))
-                if not 1 <= blocks <= 8:
-                    raise LabelError("Số block phải từ 1 đến 8.")
-                with tempfile.TemporaryDirectory(
-                    prefix="packing_label_", ignore_cleanup_errors=True
-                ) as temp_dir:
-                    input_path = Path(temp_dir) / filename
-                    uploaded.save(input_path)
-                    uploaded.close()
-                    rows = read_label_rows(input_path)
-                    job_id = uuid.uuid4().hex
-                    output_path = OUTPUT_DIR / f"packing_labels_{job_id}.pdf"
-                    page_count = generate_pdf(
-                        rows,
-                        output_path,
-                        labels_per_sheet=blocks,
-                        show_size_footer="show_footer" in request.form,
-                    )
-                JOBS[job_id] = {"page_count": page_count, "created": time.time()}
-                return redirect(url_for("result", job_id=job_id))
-            except (LabelError, ValueError) as exc:
-                error = str(exc)
-            except Exception as exc:
-                app.logger.exception("Khong the tao PDF")
-                error = f"Không thể tạo PDF: {exc}"
-
-    return render_template_string(
-        PAGE,
-        error=error,
-        job_id=None,
-        default_blocks=LABELS_PER_SHEET,
-        sample_exists=SAMPLE_FILE.is_file(),
-    )
-
-
-@app.get("/result/<job_id>")
-def result(job_id: str):
-    valid_job(job_id)
-    page_count = JOBS.get(job_id, {}).get("page_count", "nhiều")
     return render_template_string(
         PAGE,
         error=None,
-        job_id=job_id,
-        page_count=page_count,
         default_blocks=LABELS_PER_SHEET,
         sample_exists=SAMPLE_FILE.is_file(),
     )
 
 
-@app.get("/preview/<job_id>")
-def preview_pdf(job_id: str):
-    return send_file(valid_job(job_id), mimetype="application/pdf", as_attachment=False)
+@app.post("/generate")
+def generate():
+    uploaded = request.files.get("excel_file")
+    raw_filename = uploaded.filename if uploaded else ""
+    if not uploaded or not raw_filename.lower().endswith(".xlsx"):
+        return render_template_string(
+            PAGE,
+            error="Vui lòng chọn đúng file Excel .xlsx.",
+            default_blocks=LABELS_PER_SHEET,
+            sample_exists=SAMPLE_FILE.is_file(),
+        ), 400
 
+    try:
+        blocks = int(request.form.get("blocks", LABELS_PER_SHEET))
+        if not 1 <= blocks <= 8:
+            raise LabelError("Số block phải từ 1 đến 8.")
 
-@app.get("/download/<job_id>")
-def download_pdf(job_id: str):
-    return send_file(
-        valid_job(job_id),
-        mimetype="application/pdf",
-        as_attachment=True,
-        download_name="packing_labels.pdf",
-    )
+        filename = secure_filename(raw_filename) or "upload.xlsx"
+        # TemporaryDirectory nam trong /tmp tren Vercel. PDF duoc tra ve ngay
+        # trong cung request, khong phu thuoc filesystem/RAM giua cac function.
+        with tempfile.TemporaryDirectory(
+            prefix="packing_label_", ignore_cleanup_errors=True
+        ) as temp_dir:
+            input_path = Path(temp_dir) / filename
+            output_path = Path(temp_dir) / "packing_labels.pdf"
+            uploaded.save(input_path)
+            uploaded.close()
+            rows = read_label_rows(input_path)
+            page_count = generate_pdf(
+                rows,
+                output_path,
+                labels_per_sheet=blocks,
+                show_size_footer="show_footer" in request.form,
+            )
+            pdf_bytes = output_path.read_bytes()
+
+        response = send_file(
+            io.BytesIO(pdf_bytes),
+            mimetype="application/pdf",
+            as_attachment=False,
+            download_name="packing_labels.pdf",
+        )
+        response.headers["X-Label-Page-Count"] = str(page_count)
+        return response
+    except (LabelError, ValueError) as exc:
+        return render_template_string(
+            PAGE,
+            error=str(exc),
+            default_blocks=LABELS_PER_SHEET,
+            sample_exists=SAMPLE_FILE.is_file(),
+        ), 400
+    except Exception as exc:
+        app.logger.exception("Khong the tao PDF")
+        return render_template_string(
+            PAGE,
+            error=f"Không thể tạo PDF: {exc}",
+            default_blocks=LABELS_PER_SHEET,
+            sample_exists=SAMPLE_FILE.is_file(),
+        ), 500
 
 
 @app.get("/sample.xlsx")
@@ -205,7 +167,6 @@ def sample_excel():
 
 
 if __name__ == "__main__":
-    register_readable_fonts()
     app.run(
         host=os.getenv("WEB_HOST", "127.0.0.1"),
         port=int(os.getenv("WEB_PORT", "8501")),
