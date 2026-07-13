@@ -30,7 +30,7 @@ Sau đó mở `http://127.0.0.1:8501` để upload Excel, xem trước và tải
 
 ## Deploy lên Vercel
 
-Repository đã khai báo Flask entrypoint trong `pyproject.toml`. Khi import vào Vercel:
+Repository có Flask entrypoint chuẩn tại `app.py`. Khi import vào Vercel:
 
 - Application Preset: `Flask`
 - Root Directory: `./`
