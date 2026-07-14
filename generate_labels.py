@@ -120,6 +120,15 @@ class LabelRow:
     quantity: str
 
 
+@dataclass
+class PackageGroup:
+    pkg_id: str
+    from_company: str
+    from_address: str
+    po_no: str
+    items: list[LabelRow]
+
+
 @dataclass(frozen=True)
 class BarcodeAsset:
     png: bytes
@@ -627,7 +636,7 @@ def draw_barcode_image(
 
 def draw_header(
     pdf: canvas.Canvas,
-    row: LabelRow,
+    row: LabelRow | PackageGroup,
     header_top: float,
     header_bottom: float,
     content_left: float,
@@ -775,7 +784,7 @@ def draw_repeated_block(
 
 def draw_label_page(
     pdf: canvas.Canvas,
-    row: LabelRow,
+    group: PackageGroup,
     labels_per_sheet: int,
     show_size_footer: bool,
 ) -> None:
@@ -787,9 +796,7 @@ def draw_label_page(
     header_height = 92.0
     header_bottom = content_top - header_height
 
-    sku_asset = sku_barcode_asset(row.sku_barcode, row.excel_row)
-    quantity_asset = code128_asset(row.quantity)
-    pkg_asset = code128_asset(row.pkg_id)
+    pkg_asset = code128_asset(group.pkg_id)
 
     pdf.setStrokeColorRGB(0, 0, 0)
     pdf.setFillColorRGB(0, 0, 0)
@@ -805,7 +812,7 @@ def draw_label_page(
 
     draw_header(
         pdf,
-        row,
+        group,
         content_top,
         header_bottom,
         content_left,
@@ -817,13 +824,20 @@ def draw_label_page(
     pdf.line(content_left, header_bottom, content_right, header_bottom)
 
     body_height = header_bottom - content_bottom
-    block_height = body_height / labels_per_sheet
-    for index in range(labels_per_sheet):
+    num_items = len(group.items)
+    max_slots = max(labels_per_sheet, num_items)
+    block_height = body_height / max_slots
+
+    for index, row in enumerate(group.items):
         block_top = header_bottom - index * block_height
         block_bottom = block_top - block_height
         if index > 0:
             pdf.setLineWidth(0.7)
             pdf.line(content_left, block_top, content_right, block_top)
+        
+        sku_asset = sku_barcode_asset(row.sku_barcode, row.excel_row)
+        quantity_asset = code128_asset(row.quantity)
+        
         draw_repeated_block(
             pdf,
             row,
@@ -864,9 +878,26 @@ def generate_pdf(
     pdf.setAuthor("generate_labels.py")
     pdf.setSubject("4x6 inch packing labels generated from Excel")
 
-    page_count = 0
+    # Group rows by pkg_id while preserving order
+    groups: list[PackageGroup] = []
+    group_map: dict[str, PackageGroup] = {}
     for row in rows:
-        draw_label_page(pdf, row, labels_per_sheet, show_size_footer)
+        if row.pkg_id in group_map:
+            group_map[row.pkg_id].items.append(row)
+        else:
+            group = PackageGroup(
+                pkg_id=row.pkg_id,
+                from_company=row.from_company,
+                from_address=row.from_address,
+                po_no=row.po_no,
+                items=[row],
+            )
+            groups.append(group)
+            group_map[row.pkg_id] = group
+
+    page_count = 0
+    for group in groups:
+        draw_label_page(pdf, group, labels_per_sheet, show_size_footer)
         pdf.showPage()
         page_count += 1
     pdf.save()
