@@ -897,9 +897,19 @@ def generate_pdf(
 
     page_count = 0
     for group in groups:
-        draw_label_page(pdf, group, labels_per_sheet, show_size_footer)
-        pdf.showPage()
-        page_count += 1
+        # Split group.items into chunks of size labels_per_sheet
+        chunks = [group.items[i:i + labels_per_sheet] for i in range(0, len(group.items), labels_per_sheet)]
+        for chunk in chunks:
+            chunk_group = PackageGroup(
+                pkg_id=group.pkg_id,
+                from_company=group.from_company,
+                from_address=group.from_address,
+                po_no=group.po_no,
+                items=chunk,
+            )
+            draw_label_page(pdf, chunk_group, labels_per_sheet, show_size_footer)
+            pdf.showPage()
+            page_count += 1
     pdf.save()
     return page_count
 
